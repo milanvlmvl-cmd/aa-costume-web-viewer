@@ -10,4 +10,4 @@
  * Leave empty ("") to load from the same origin (great for local testing) or drag-and-drop local files.
  * Users can also override this via ?assets=https://... or the "Asset URL" button in the toolbar.
  */
-export const DEFAULT_ASSET_BASE_URL = "";
+export const DEFAULT_ASSET_BASE_URL = "https://pub-831eafc411f241b4a723d70b9d0565c4.r2.dev";
