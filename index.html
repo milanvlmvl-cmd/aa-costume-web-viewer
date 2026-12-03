@@ -14,7 +14,17 @@
     }
   </script>
 </head>
-<body>
+<body class="locked">
+  <div id="access-gate" class="access-gate">
+    <form id="access-form" class="access-card" autocomplete="off">
+      <h2>AA Costume Studio</h2>
+      <p>Enter the access keyphrase to continue.</p>
+      <input id="access-input" class="input" type="password" placeholder="Keyphrase…" autofocus required />
+      <button type="submit" class="btn btn-primary">Unlock</button>
+      <div id="access-error" class="access-error"></div>
+    </form>
+  </div>
+
   <header class="toolbar">
     <div class="toolbar-group">
       <span class="brand">AA Costume Studio</span>

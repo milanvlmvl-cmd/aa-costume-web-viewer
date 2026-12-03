@@ -733,4 +733,49 @@ class App {
   }
 }
 
-new App();
+const ACCESS_HASH = "595806e08cc49bb2181dbf2b365328c0f92b3b85a688d890059c3613ca35e6da";
+const ACCESS_STORAGE_KEY = "aa_viewer_unlocked_v1";
+
+async function sha256Hex(text) {
+  const data = new TextEncoder().encode(text);
+  const digest = await crypto.subtle.digest("SHA-256", data);
+  return Array.from(new Uint8Array(digest))
+    .map((b) => b.toString(16).padStart(2, "0"))
+    .join("");
+}
+
+function bootWithAccessGate() {
+  const unlock = () => {
+    document.body.classList.remove("locked");
+    new App();
+  };
+
+  if (localStorage.getItem(ACCESS_STORAGE_KEY) === ACCESS_HASH) {
+    unlock();
+    return;
+  }
+
+  const form = $("access-form");
+  const input = $("access-input");
+  const errEl = $("access-error");
+
+  form.addEventListener("submit", async (e) => {
+    e.preventDefault();
+    errEl.textContent = "";
+    const entered = input.value.trim();
+    try {
+      const h = await sha256Hex(entered);
+      if (h === ACCESS_HASH) {
+        localStorage.setItem(ACCESS_STORAGE_KEY, ACCESS_HASH);
+        unlock();
+      } else {
+        errEl.textContent = "Incorrect keyphrase.";
+        input.select();
+      }
+    } catch {
+      errEl.textContent = "Browser crypto unavailable (use HTTPS or localhost).";
+    }
+  });
+}
+
+bootWithAccessGate();
