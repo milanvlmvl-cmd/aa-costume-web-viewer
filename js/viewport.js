@@ -346,7 +346,7 @@ export class CostumeViewport {
     const dist = extent * 1.35;
 
     this.controls.target.set(cx, cy, cz);
-    this.camera.position.set(cx, cy + extent * 0.08, cz + dist);
+    this.camera.position.set(cx, cy + extent * 0.08, cz - dist);
     this.controls.update();
   }
 
