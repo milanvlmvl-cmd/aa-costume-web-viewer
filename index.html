@@ -1,0 +1,127 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+  <title>AA Costume Viewer &amp; Live GIMP Retexture Studio (Web)</title>
+  <link rel="stylesheet" href="./styles.css" />
+  <script type="importmap">
+    {
+      "imports": {
+        "three": "https://cdn.jsdelivr.net/npm/three@0.170.0/build/three.module.js",
+        "three/addons/": "https://cdn.jsdelivr.net/npm/three@0.170.0/examples/jsm/"
+      }
+    }
+  </script>
+</head>
+<body>
+  <header class="toolbar">
+    <div class="toolbar-group">
+      <span class="brand">AA Costume Studio</span>
+      <button id="btn-open-local" class="btn">Open Local .chr/.mtl/.dds…</button>
+      <button id="btn-export-all" class="btn" disabled>Export All PNG</button>
+    </div>
+
+    <div class="toolbar-group">
+      <button id="btn-reset-cam" class="btn" title="Shortcut: R">Reset Camera</button>
+      <button id="btn-wireframe" class="btn" title="Shortcut: W">Wireframe</button>
+      <button id="btn-grid" class="btn active">Grid</button>
+      <button id="btn-bg" class="btn">BG: Dark</button>
+      <label class="toolbar-label">
+        Shading
+        <select id="select-shading">
+          <option value="0">Lit</option>
+          <option value="1">Diffuse (Unlit)</option>
+          <option value="2">Normals</option>
+          <option value="3">Specular</option>
+        </select>
+      </label>
+      <label class="toolbar-label">
+        Light
+        <input id="slider-light" type="range" min="-180" max="180" value="-35" />
+      </label>
+    </div>
+
+    <div class="toolbar-group">
+      <button id="btn-asset-url" class="btn" title="Configure remote R2 / CDN URL for 3.5 costume files">Asset URL…</button>
+    </div>
+  </header>
+
+  <main class="workspace">
+    <!-- LEFT: Donor Catalog & Local Drop -->
+    <aside class="panel panel-left">
+      <div class="tabs">
+        <button class="tab active" data-tab="donors">Donor Catalog (212)</button>
+        <button class="tab" data-tab="local">Local Files</button>
+      </div>
+
+      <section id="tab-donors" class="tab-content active">
+        <input id="donor-search" class="input" type="search" placeholder="Search costumes (name or sk_*)…" />
+        <div id="donor-list" class="item-list"></div>
+        <div class="donor-controls">
+          <label class="inline-label">
+            Variant
+            <select id="variant-select"></select>
+          </label>
+          <button id="btn-load-donor" class="btn btn-primary">Preview Costume</button>
+        </div>
+      </section>
+
+      <section id="tab-local" class="tab-content">
+        <div id="drop-zone" class="drop-zone">
+          <div class="drop-title">Drop raw ArcheAge files here</div>
+          <p class="drop-sub">
+            Drop a <code>.chr</code> together with its <code>.mtl</code> and <code>.dds</code> textures
+            (or drop an entire costume folder).
+          </p>
+          <button id="btn-pick-folder" class="btn btn-primary">Select Files…</button>
+        </div>
+        <div id="local-file-summary" class="local-summary"></div>
+      </section>
+    </aside>
+
+    <!-- CENTER: 3D WebGL2 Viewport -->
+    <section class="viewport-pane">
+      <div id="viewport-container" class="viewport-container">
+        <div id="viewport-overlay" class="viewport-overlay">
+          <div class="overlay-card">
+            <h2>AA Costume Web Viewer</h2>
+            <p>Select any costume from the <strong>Donor Catalog</strong> or drag-and-drop raw <code>.chr</code> + <code>.mtl</code> + <code>.dds</code> files here.</p>
+          </div>
+        </div>
+      </div>
+      <div class="hint-bar">
+        Left-drag: Orbit • Right/Middle-drag: Pan • Scroll: Zoom • R: Reset • W: Wireframe •
+        <span id="live-support-hint"></span>
+      </div>
+    </section>
+
+    <!-- RIGHT: Textures & Submaterials -->
+    <aside class="panel panel-right">
+      <div class="tabs">
+        <button class="tab active" data-rtab="textures">Textures</button>
+        <button class="tab" data-rtab="materials">Submaterials</button>
+      </div>
+
+      <section id="rtab-textures" class="tab-content active">
+        <div id="textures-list" class="textures-list">
+          <div class="empty-msg">Load a model to inspect &amp; export its textures.</div>
+        </div>
+      </section>
+
+      <section id="rtab-materials" class="tab-content">
+        <div id="materials-list" class="materials-list">
+          <div class="empty-msg">No model loaded.</div>
+        </div>
+      </section>
+    </aside>
+  </main>
+
+  <footer id="status-bar" class="status-bar">Ready</footer>
+
+  <input id="hidden-file-input" type="file" multiple accept=".chr,.cgf,.skin,.mtl,.dds,.png,.jpg,.jpeg,.webp" hidden />
+  <input id="hidden-tex-override" type="file" accept=".png,.dds,.jpg,.jpeg,.webp,.bmp" hidden />
+
+  <script type="module" src="./js/app.js"></script>
+</body>
+</html>
