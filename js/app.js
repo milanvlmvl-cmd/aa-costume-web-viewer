@@ -25,7 +25,10 @@ const $ = (id) => document.getElementById(id);
 class App {
   constructor() {
     this.viewport = new CostumeViewport($("viewport-container"));
-    this.watcher = new WebTextureWatcher((texKey, file) => this.onWatchedFileSaved(texKey, file));
+    this.watcher = new WebTextureWatcher(
+      (texKey, file) => this.onWatchedFileSaved(texKey, file),
+      (_texKey, err) => this.setStatus(`Live watch warning: ${err.message} (click 'Watch Local File…' to re-link)`)
+    );
     this.donors = [];
     this.selectedDonor = null;
     this.preferredVariant = "nu_f";
@@ -575,6 +578,15 @@ class App {
     btnLoad.textContent = supportsFileSystemAccess() ? "Watch Local File…" : "Load PNG/DDS…";
     btnLoad.addEventListener("click", () => this.pickTextureOverride(asset));
     row2.appendChild(btnLoad);
+
+    if (watched) {
+      const btnReload = document.createElement("button");
+      btnReload.className = "btn";
+      btnReload.textContent = "↻ Reload";
+      btnReload.title = "Force re-read watched file now";
+      btnReload.addEventListener("click", () => this.watcher.forceReload(asset.key));
+      row2.appendChild(btnReload);
+    }
 
     const btnDds = document.createElement("button");
     btnDds.className = "btn";
