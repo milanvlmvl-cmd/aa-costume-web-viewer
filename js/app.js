@@ -28,6 +28,7 @@ class App {
     this.watcher = new WebTextureWatcher((texKey, file) => this.onWatchedFileSaved(texKey, file));
     this.donors = [];
     this.selectedDonor = null;
+    this.preferredVariant = "nu_f";
     this.currentModel = null;
     this.pendingOverrideKey = null;
 
@@ -152,6 +153,9 @@ class App {
 
     // Donor search & load
     $("donor-search").addEventListener("input", (e) => this._renderDonorList(e.target.value));
+    $("variant-select").addEventListener("change", (e) => {
+      if (e.target.value) this.preferredVariant = e.target.value;
+    });
     $("btn-load-donor").addEventListener("click", () => this.loadSelectedDonor());
 
     // Keyboard shortcuts
@@ -232,14 +236,18 @@ class App {
     itemEl.classList.add("selected");
     const sel = $("variant-select");
     sel.innerHTML = "";
-    const variants = rec.variants || ["nu_f", "nu_m"];
+    const raw = rec.variants || ["nu_f", "nu_m"];
+    // Put nu_f first in the list, keeping all other variants available
+    const variants = raw.includes("nu_f") ? ["nu_f", ...raw.filter((v) => v !== "nu_f")] : [...raw];
     variants.forEach((v) => {
       const opt = document.createElement("option");
       opt.value = v;
       opt.textContent = v;
       sel.appendChild(opt);
     });
-    if (variants.includes("nu_f")) {
+    if (variants.includes(this.preferredVariant)) {
+      sel.value = this.preferredVariant;
+    } else if (variants.includes("nu_f")) {
       sel.value = "nu_f";
     } else if (variants.includes("nu_m")) {
       sel.value = "nu_m";
