@@ -28,7 +28,9 @@
   <header class="toolbar">
     <div class="toolbar-group">
       <span class="brand">AA Costume Studio</span>
-      <button id="btn-open-local" class="btn">Open Local .chr/.mtl/.dds…</button>
+      <button id="btn-open-local" class="btn">Open Local…</button>
+      <button id="btn-upload-bundle" class="btn" title="Upload a previously exported .zip bundle (or textures-only .zip)">Upload Bundle (.zip)…</button>
+      <button id="btn-export-bundle" class="btn btn-primary" disabled title="Download textures, .obj, .glb, .chr and UV maps in one .zip">Export Bundle (.zip)</button>
       <button id="btn-export-all" class="btn" disabled>Export All PNG</button>
     </div>
 
@@ -79,10 +81,10 @@
 
       <section id="tab-local" class="tab-content">
         <div id="drop-zone" class="drop-zone">
-          <div class="drop-title">Drop raw ArcheAge files here</div>
+          <div class="drop-title">Drop ArcheAge, Mesh, or Bundle files here</div>
           <p class="drop-sub">
-            Drop a <code>.chr</code> together with its <code>.mtl</code> and <code>.dds</code> textures
-            (or drop an entire costume folder).
+            Drop <code>.chr</code> + <code>.mtl</code> + <code>.dds</code> files, edited <code>.obj</code>/<code>.glb</code> meshes,
+            <code>.png</code> textures, or a full <code>.zip</code> bundle (or drop an entire costume folder).
           </p>
           <button id="btn-pick-folder" class="btn btn-primary">Select Files…</button>
         </div>
@@ -96,7 +98,7 @@
         <div id="viewport-overlay" class="viewport-overlay">
           <div class="overlay-card">
             <h2>AA Costume Web Viewer</h2>
-            <p>Select any costume from the <strong>Donor Catalog</strong> or drag-and-drop raw <code>.chr</code> + <code>.mtl</code> + <code>.dds</code> files here.</p>
+            <p>Select any costume from the <strong>Donor Catalog</strong> or drag-and-drop <code>.chr</code>/<code>.mtl</code>/<code>.dds</code>, <code>.obj</code>/<code>.glb</code>, or <code>.zip</code> bundle files here.</p>
           </div>
         </div>
       </div>
@@ -106,16 +108,72 @@
       </div>
     </section>
 
-    <!-- RIGHT: Textures & Submaterials -->
+    <!-- RIGHT: Textures, Mesh & UVs, Submaterials -->
     <aside class="panel panel-right">
       <div class="tabs">
         <button class="tab active" data-rtab="textures">Textures</button>
+        <button class="tab" data-rtab="mesh-uv">Mesh &amp; UVs</button>
         <button class="tab" data-rtab="materials">Submaterials</button>
       </div>
 
       <section id="rtab-textures" class="tab-content active">
         <div id="textures-list" class="textures-list">
           <div class="empty-msg">Load a model to inspect &amp; export its textures.</div>
+        </div>
+      </section>
+
+      <section id="rtab-mesh-uv" class="tab-content">
+        <div class="inspector-card">
+          <div class="inspector-section-title">3D Mesh</div>
+          <div id="mesh-stats" class="mesh-stats">No model loaded.</div>
+          <div class="btn-row">
+            <button id="btn-export-obj" class="btn" disabled>Export .OBJ</button>
+            <button id="btn-export-glb" class="btn" disabled>Export .GLB</button>
+            <button id="btn-export-chr" class="btn" disabled>Export .CHR</button>
+          </div>
+          <div class="btn-row">
+            <button id="btn-upload-mesh" class="btn" disabled>Upload Mesh (.obj/.glb/.chr)…</button>
+            <button id="btn-reset-mesh" class="btn" disabled>Reset Mesh</button>
+          </div>
+        </div>
+
+        <div class="inspector-card">
+          <div class="inspector-section-title">UV Maps</div>
+          <div class="uv-canvas-wrap">
+            <canvas id="uv-preview-canvas" width="300" height="300"></canvas>
+          </div>
+          <div class="uv-controls">
+            <label class="inline-label">
+              Material
+              <select id="uv-mat-select" disabled></select>
+            </label>
+            <label class="inline-label">
+              Resolution
+              <select id="uv-size-select" disabled>
+                <option value="auto">Auto (Match Texture)</option>
+                <option value="1024">1024 × 1024</option>
+                <option value="2048">2048 × 2048</option>
+                <option value="4096">4096 × 4096</option>
+              </select>
+            </label>
+            <label class="uv-check-row">
+              <input id="uv-show-backdrop" type="checkbox" checked />
+              Show Texture Backdrop
+            </label>
+          </div>
+          <div class="btn-row">
+            <button id="btn-export-uv" class="btn btn-primary" disabled>Export UV PNG</button>
+            <button id="btn-export-all-uvs" class="btn" disabled>Export All UVs (.zip)</button>
+          </div>
+        </div>
+
+        <div class="inspector-card">
+          <div class="inspector-section-title">Full Project Bundle</div>
+          <div class="mesh-stats">Includes textures, .obj, .glb, .chr, UV layouts, and manifest.json.</div>
+          <div class="btn-row">
+            <button id="btn-panel-export-bundle" class="btn btn-primary" disabled>Export Bundle (.zip)</button>
+            <button id="btn-panel-upload-bundle" class="btn">Upload Bundle (.zip)…</button>
+          </div>
         </div>
       </section>
 
@@ -129,8 +187,10 @@
 
   <footer id="status-bar" class="status-bar">Ready</footer>
 
-  <input id="hidden-file-input" type="file" multiple accept=".chr,.cgf,.skin,.mtl,.dds,.png,.jpg,.jpeg,.webp" hidden />
+  <input id="hidden-file-input" type="file" multiple accept=".chr,.cgf,.skin,.mtl,.dds,.png,.jpg,.jpeg,.webp,.obj,.glb,.gltf,.zip" hidden />
   <input id="hidden-tex-override" type="file" accept=".png,.dds,.jpg,.jpeg,.webp,.bmp" hidden />
+  <input id="hidden-bundle-input" type="file" accept=".zip" hidden />
+  <input id="hidden-mesh-input" type="file" accept=".obj,.glb,.gltf,.chr,.cgf,.skin" hidden />
 
   <script type="module" src="./js/app.js"></script>
 </body>

@@ -7,7 +7,10 @@ A zero-install, static web app that parses raw ArcheAge **`.chr`**, **`.mtl`**, 
 ## Features
 - **Zero Pre-Conversion:** Reads raw CryEngine `0x745` `.chr` meshes, XML `.mtl` materials, and `DXT1`/`DXT5` `.dds` textures directly in pure JavaScript.
 - **212-Costume Donor Catalog:** Search by name or `sk_*` code and pick any race/gender variant (`nu_f`, `nu_m`, `el_f`, `ha_f`, `fe_f`, `dw_f`, `wa_f`, etc.).
-- **Drag-and-Drop Local Mode:** Drop any raw `.chr` + `.mtl` + `.dds` files straight onto the browser window — works offline with no asset server.
+- **Drag-and-Drop Local Mode:** Drop any raw `.chr` + `.mtl` + `.dds` files, edited `.obj`/`.glb` meshes, `.png` textures, or a full `.zip` project bundle straight onto the browser window — works offline with no asset server.
+- **UV-Map Preview & Export:** Inspect per-submaterial UV wireframes in the **Mesh & UVs** tab with an optional texture backdrop, choose `Auto (Match Texture)` or fixed resolutions (`1024×1024`, `2048×2048`, `4096×4096`), and export transparent UV overlay PNGs (single material or all materials in a `.zip`) for painting in GIMP, Photoshop, or Krita.
+- **Mesh Export & Re-Upload:** Export the active costume mesh as `.obj` (+ `.mtl`), `.glb`, or `.chr`, edit geometry or UVs in Blender/external tools, and re-upload your `.obj`, `.glb`, or `.chr` back onto the live model (with **Reset Mesh** to revert).
+- **Full Bundle (`.zip`) Export & Upload:** Click **Export Bundle (.zip)** to download textures, `.obj`, `.glb`, `.chr`, transparent UV layouts, and `manifest.json` in one archive — and drop or upload that `.zip` (or a textures-only `.zip`) later to restore your workspace or apply updated textures.
 - **Live GIMP Retexture Loop (Chrome / Edge / Brave):**
   1. Click **Export & Live-Watch (GIMP)** on any texture card and save the `.png`.
   2. Open that `.png` in GIMP (or Photoshop / Krita).

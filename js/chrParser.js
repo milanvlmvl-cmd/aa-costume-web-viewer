@@ -229,7 +229,7 @@ export function parseChr(buffer) {
   };
 }
 
-function computeNormals(positions, indices) {
+export function computeNormals(positions, indices) {
   const nrm = new Float32Array(positions.length);
   for (let i = 0; i < indices.length; i += 3) {
     const i0 = indices[i] * 3;
@@ -259,7 +259,7 @@ function computeNormals(positions, indices) {
   return nrm;
 }
 
-function computeTangents(positions, normals, uvs, indices) {
+export function computeTangents(positions, normals, uvs, indices) {
   const vCount = positions.length / 3;
   const tanAcc = new Float32Array(vCount * 3);
   for (let i = 0; i < indices.length; i += 3) {

@@ -9,6 +9,51 @@ import { parseMtl, normalizeGamePath } from "./mtlParser.js";
 import { decodeDds, decodeImageBlob, encodeCryDds, rgbaToPngBlob } from "./ddsCodec.js";
 import { CostumeViewport } from "./viewport.js";
 import { WebTextureWatcher, supportsFileSystemAccess } from "./liveWatcher.js";
+import { createZip } from "./zipCodec.js";
+import {
+  drawUvLayoutToCanvas,
+  getMaterialUvResolution,
+  renderUvMapPngBlob,
+  renderAllUvMaps,
+  sanitizeFilePart,
+} from "./uvExporter.js";
+import {
+  exportModelToObj,
+  parseObjToModelData,
+  exportModelToGlb,
+  parseGlbToModelData,
+} from "./meshCodec.js";
+import { exportBundleZip, inspectBundleZip } from "./bundleCodec.js";
+
+const CRY_MTL_RE = /<Material\b|<SubMaterials\b/i;
+const utf8Decoder = new TextDecoder("utf-8");
+
+function sliceBuffer(u8) {
+  return u8.buffer.slice(u8.byteOffset, u8.byteOffset + u8.byteLength);
+}
+
+function parseWavefrontMtlText(mtlText) {
+  const map = new Map(); // lowerMatName -> { diffuse, normal, specular }
+  let current = null;
+  for (const rawLine of mtlText.split(/\r?\n/)) {
+    const line = rawLine.trim();
+    if (!line || line.startsWith("#")) continue;
+    const sp = line.search(/\s/);
+    const cmd = (sp < 0 ? line : line.slice(0, sp)).toLowerCase();
+    const rest = sp < 0 ? "" : line.slice(sp + 1).trim();
+    if (cmd === "newmtl") {
+      current = { name: rest, diffuse: null, normal: null, specular: null };
+      map.set(rest.toLowerCase(), current);
+    } else if (current && (cmd === "map_kd" || cmd === "map_bump" || cmd === "bump" || cmd === "map_ks")) {
+      const filePart = rest.split(/\s+/).pop()?.replace(/\\/g, "/").split("/").pop();
+      if (!filePart) continue;
+      if (cmd === "map_kd") current.diffuse = filePart;
+      else if (cmd === "map_bump" || cmd === "bump") current.normal = filePart;
+      else if (cmd === "map_ks") current.specular = filePart;
+    }
+  }
+  return map;
+}
 
 const RACE_FOLDERS = {
   nu: "nuian",
@@ -89,11 +134,15 @@ class App {
         btn.classList.add("active");
         const target = btn.dataset.rtab;
         $("rtab-textures").classList.toggle("active", target === "textures");
+        $("rtab-mesh-uv").classList.toggle("active", target === "mesh-uv");
         $("rtab-materials").classList.toggle("active", target === "materials");
+        if (target === "mesh-uv") {
+          this.renderUvPreview();
+        }
       });
     });
 
-    // Toolbar actions
+    // Toolbar & bundle/mesh actions
     $("btn-open-local").addEventListener("click", () => $("hidden-file-input").click());
     $("btn-pick-folder").addEventListener("click", () => $("hidden-file-input").click());
     $("hidden-file-input").addEventListener("change", (e) => {
@@ -102,6 +151,37 @@ class App {
         e.target.value = "";
       }
     });
+
+    $("btn-upload-bundle").addEventListener("click", () => $("hidden-bundle-input").click());
+    $("btn-panel-upload-bundle").addEventListener("click", () => $("hidden-bundle-input").click());
+    $("hidden-bundle-input").addEventListener("change", async (e) => {
+      const file = e.target.files?.[0];
+      if (file) {
+        await this.loadBundleZip(file);
+      }
+      e.target.value = "";
+    });
+
+    $("btn-export-bundle").addEventListener("click", () => this.exportBundle());
+    $("btn-panel-export-bundle").addEventListener("click", () => this.exportBundle());
+
+    $("btn-export-obj").addEventListener("click", () => this.exportObjMesh());
+    $("btn-export-glb").addEventListener("click", () => this.exportGlbMesh());
+    $("btn-export-chr").addEventListener("click", () => this.exportRawChr());
+    $("btn-upload-mesh").addEventListener("click", () => $("hidden-mesh-input").click());
+    $("btn-reset-mesh").addEventListener("click", () => this.resetMesh());
+    $("hidden-mesh-input").addEventListener("change", async (e) => {
+      const file = e.target.files?.[0];
+      if (file) {
+        await this.uploadMeshFile(file);
+      }
+      e.target.value = "";
+    });
+
+    $("uv-mat-select").addEventListener("change", () => this.renderUvPreview());
+    $("uv-show-backdrop").addEventListener("change", () => this.renderUvPreview());
+    $("btn-export-uv").addEventListener("click", () => this.exportSelectedUv());
+    $("btn-export-all-uvs").addEventListener("click", () => this.exportAllUvsZip());
 
     $("hidden-tex-override").addEventListener("change", async (e) => {
       const file = e.target.files?.[0];
@@ -290,7 +370,10 @@ class App {
       await this._assembleAndShowModel({
         name: `${variant}_${code}`,
         chrBuf,
+        rawChrBuf: chrBuf,
         mtlText,
+        rawMtlText: mtlText,
+        sourceFormat: "chr",
         fetchTexture: async (texInfo) => {
           // 1. Exact game/ path from .mtl
           const candidates = [this._assetUrl(texInfo.normalizedPath)];
@@ -319,8 +402,16 @@ class App {
   }
 
   async loadLocalFiles(files) {
+    const zipFile = files.find((f) => /\.zip$/i.test(f.name));
+    if (zipFile && !files.some((f) => /\.(chr|cgf|skin)$/i.test(f.name))) {
+      await this.loadBundleZip(zipFile);
+      return;
+    }
+
     const chrFile = files.find((f) => /\.(chr|cgf|skin)$/i.test(f.name));
-    if (!chrFile) {
+    const objOrGlbFile = files.find((f) => /\.(obj|glb|gltf)$/i.test(f.name));
+
+    if (!chrFile && !objOrGlbFile) {
       // Maybe the user dropped a single PNG/DDS to override the main diffuse of the currently loaded model
       if (this.currentModel && files.length === 1 && /\.(png|dds|jpg|jpeg|webp)$/i.test(files[0].name)) {
         const firstDiffuse = Array.from(this.currentModel.textures.values()).find(
@@ -331,54 +422,216 @@ class App {
           return;
         }
       }
-      this.setStatus("Drop a .chr file (along with its .mtl and .dds textures) to preview a model.");
+      this.setStatus("Drop a .chr/.obj/.glb mesh, a .zip bundle, or a texture image to load.");
       return;
     }
 
-    const mtlFile = files.find((f) => f.name.toLowerCase().endsWith(".mtl")) || null;
-    const byName = new Map();
-    for (const f of files) {
-      byName.set(f.name.toLowerCase(), f);
+    // If a model is already loaded and the user drops a single .obj/.glb, swap/update its mesh while keeping textures
+    if (!chrFile && objOrGlbFile && this.currentModel && files.length === 1) {
+      await this.uploadMeshFile(objOrGlbFile);
+      return;
     }
 
-    $("local-file-summary").textContent = `Loaded ${files.length} local file(s): ${chrFile.name}`;
-    this.setStatus(`Parsing ${chrFile.name}…`);
+    const byName = new Map();
+    const byStem = new Map();
+    for (const f of files) {
+      const low = f.name.toLowerCase();
+      byName.set(low, f);
+      const stem = low.replace(/\.[^.]+$/, "");
+      if (!byStem.has(stem)) byStem.set(stem, f);
+    }
 
+    let cryMtlText = null;
+    let wavefrontMtl = null;
+    for (const f of files) {
+      if (!f.name.toLowerCase().endsWith(".mtl")) continue;
+      const txt = await f.text();
+      if (CRY_MTL_RE.test(txt) && !cryMtlText) {
+        cryMtlText = txt;
+      } else if (!wavefrontMtl) {
+        wavefrontMtl = parseWavefrontMtlText(txt);
+      }
+    }
+
+    const localTexFetcher = async (texInfo) => {
+      const low = texInfo.fileName.toLowerCase();
+      const stem = low.replace(/\.[^.]+$/, "");
+      const local = byName.get(low) || byStem.get(stem);
+      if (local) {
+        return decodeImageBlob(local, local.name);
+      }
+      // Fallback: try fetching from configured remote Asset URL (handy for nude skins!)
+      if (this.assetBaseUrl && texInfo.normalizedPath) {
+        try {
+          const r = await fetch(this._assetUrl(texInfo.normalizedPath));
+          if (r.ok) return decodeDds(await r.arrayBuffer());
+        } catch {
+          // ignore
+        }
+      }
+      return null;
+    };
+
+    if (chrFile) {
+      $("local-file-summary").textContent = `Loaded ${files.length} local file(s): ${chrFile.name}`;
+      this.setStatus(`Parsing ${chrFile.name}…`);
+      try {
+        const chrBuf = await chrFile.arrayBuffer();
+        await this._assembleAndShowModel({
+          name: chrFile.name.replace(/\.[^.]+$/, ""),
+          chrBuf,
+          rawChrBuf: chrBuf,
+          mtlText: cryMtlText,
+          rawMtlText: cryMtlText,
+          sourceFormat: "chr",
+          fetchTexture: localTexFetcher,
+        });
+      } catch (err) {
+        this.setStatus(`Failed to parse ${chrFile.name}: ${err.message}`);
+        alert(`Failed to parse ${chrFile.name}:\n${err.message}`);
+      }
+      return;
+    }
+
+    // Standalone .obj / .glb load
+    $("local-file-summary").textContent = `Loaded ${files.length} local file(s): ${objOrGlbFile.name}`;
+    this.setStatus(`Parsing ${objOrGlbFile.name}…`);
     try {
-      const chrBuf = await chrFile.arrayBuffer();
-      const mtlText = mtlFile ? await mtlFile.text() : null;
+      const isObj = /\.obj$/i.test(objOrGlbFile.name);
+      const meshData = isObj
+        ? parseObjToModelData(await objOrGlbFile.text(), null)
+        : await parseGlbToModelData(await objOrGlbFile.arrayBuffer(), null);
 
       await this._assembleAndShowModel({
-        name: chrFile.name.replace(/\.[^.]+$/, ""),
-        chrBuf,
-        mtlText,
-        fetchTexture: async (texInfo) => {
-          const local = byName.get(texInfo.fileName.toLowerCase());
-          if (local) {
-            return decodeImageBlob(local, local.name);
-          }
-          // Fallback: try fetching from configured remote Asset URL (handy for nude skins!)
-          if (this.assetBaseUrl) {
-            try {
-              const r = await fetch(this._assetUrl(texInfo.normalizedPath));
-              if (r.ok) return decodeDds(await r.arrayBuffer());
-            } catch {
-              // ignore
-            }
-          }
-          return null;
-        },
+        name: objOrGlbFile.name.replace(/\.[^.]+$/, ""),
+        mesh: meshData,
+        mtlText: cryMtlText,
+        rawMtlText: cryMtlText,
+        wavefrontMtl,
+        embeddedTextures: meshData.embeddedTextures || null,
+        sourceFormat: isObj ? "obj" : "glb",
+        fetchTexture: localTexFetcher,
       });
     } catch (err) {
-      this.setStatus(`Failed to parse ${chrFile.name}: ${err.message}`);
-      alert(`Failed to parse ${chrFile.name}:\n${err.message}`);
+      this.setStatus(`Failed to parse ${objOrGlbFile.name}: ${err.message}`);
+      alert(`Failed to parse ${objOrGlbFile.name}:\n${err.message}`);
     }
   }
 
-  async _assembleAndShowModel({ name, chrBuf, mtlText, fetchTexture }) {
+  _buildDefaultMaterial(idx, name = `Material_${idx}`) {
+    return {
+      index: idx,
+      name,
+      shader: "Illum",
+      isCut: false,
+      isSkin: false,
+      visible: true,
+      splitSpecular: false,
+      diffuseColor: [1, 1, 1],
+      specularColor: [1, 1, 1],
+      specularLevel: 1,
+      shininess: 32,
+      alphaTest: 0,
+      textures: [],
+      diffuseKey: null,
+      normalKey: null,
+      specularKey: null,
+    };
+  }
+
+  _applyEmbeddedTextures(materials, textures, embeddedTextures) {
+    if (!Array.isArray(embeddedTextures) || embeddedTextures.length === 0) return;
+    for (const emb of embeddedTextures) {
+      const mat = materials[emb.matId];
+      if (!mat) continue;
+      const kindLow = (emb.mapKind || "Diffuse").toLowerCase();
+      const existingKey =
+        kindLow === "diffuse" ? mat.diffuseKey : kindLow === "normalmap" ? mat.normalKey : mat.specularKey;
+      const existingAsset = existingKey ? textures.get(existingKey) : null;
+      if (existingAsset && existingAsset.rgba) continue;
+
+      const key = existingKey || `embedded/${emb.matId}_${kindLow}_${(emb.name || "tex").toLowerCase()}`;
+      const displayName = existingAsset?.displayName || `${sanitizeFilePart(emb.name || mat.name)}.png`;
+      const asset = existingAsset || {
+        key,
+        displayName,
+        mapKind: emb.mapKind || "Diffuse",
+        rgba: null,
+        origRgba: null,
+        width: 0,
+        height: 0,
+        origWidth: 0,
+        origHeight: 0,
+        overrideName: null,
+      };
+      asset.rgba = emb.rgba;
+      asset.origRgba = asset.origRgba || new Uint8ClampedArray(emb.rgba);
+      asset.width = emb.width;
+      asset.height = emb.height;
+      asset.origWidth = asset.origWidth || emb.width;
+      asset.origHeight = asset.origHeight || emb.height;
+      textures.set(key, asset);
+
+      if (kindLow === "diffuse") mat.diffuseKey = key;
+      else if (kindLow === "normalmap") mat.normalKey = key;
+      else if (kindLow === "specular") mat.specularKey = key;
+    }
+  }
+
+  async _assembleAndShowModel({
+    name,
+    mesh = null,
+    chrBuf = null,
+    rawChrBuf = null,
+    mtlText = null,
+    rawMtlText = null,
+    sourceFormat = "chr",
+    manifestMaterials = null,
+    manifestTextures = null,
+    wavefrontMtl = null,
+    embeddedTextures = null,
+    fetchTexture,
+  }) {
     this.watcher.clear();
-    const mesh = parseChr(chrBuf);
-    const materials = mtlText ? parseMtl(mtlText) : [];
+    if (!mesh && chrBuf) {
+      mesh = parseChr(chrBuf);
+    }
+    const validCryMtl = mtlText && CRY_MTL_RE.test(mtlText) ? mtlText : null;
+    const materials = validCryMtl ? parseMtl(validCryMtl) : [];
+
+    // Reconstruct materials from bundle manifest if no CryEngine XML .mtl was included
+    if (materials.length === 0 && Array.isArray(manifestMaterials) && manifestMaterials.length > 0) {
+      const texByKey = new Map();
+      if (Array.isArray(manifestTextures)) {
+        for (const mt of manifestTextures) {
+          if (mt?.key) texByKey.set(mt.key, mt);
+        }
+      }
+      for (let i = 0; i < manifestMaterials.length; i++) {
+        const mm = manifestMaterials[i];
+        const mat = this._buildDefaultMaterial(mm.index ?? i, mm.name || `Material_${i}`);
+        mat.shader = mm.shader || "Illum";
+        mat.isCut = Boolean(mm.isCut);
+        mat.isSkin = Boolean(mm.isSkin);
+        mat.visible = mm.visible !== undefined ? Boolean(mm.visible) : !mat.isCut;
+        const addMap = (mapLabel, key) => {
+          if (!key) return;
+          const info = texByKey.get(key);
+          const fileName = info?.fileName || key.split("/").pop() || key;
+          mat.textures.push({
+            map: mapLabel,
+            mapLow: mapLabel.toLowerCase(),
+            file: fileName,
+            normalizedPath: key,
+            fileName,
+          });
+        };
+        addMap("Diffuse", mm.diffuseKey);
+        addMap("Normalmap", mm.normalKey);
+        addMap("Specular", mm.specularKey);
+        materials.push(mat);
+      }
+    }
 
     let maxMatId = -1;
     for (const s of mesh.subsets) {
@@ -386,24 +639,30 @@ class App {
     }
     while (materials.length <= maxMatId) {
       const idx = materials.length;
-      materials.push({
-        index: idx,
-        name: `Material_${idx}`,
-        shader: "Illum",
-        isCut: false,
-        isSkin: false,
-        visible: true,
-        splitSpecular: false,
-        diffuseColor: [1, 1, 1],
-        specularColor: [1, 1, 1],
-        specularLevel: 1,
-        shininess: 32,
-        alphaTest: 0,
-        textures: [],
-        diffuseKey: null,
-        normalKey: null,
-        specularKey: null,
-      });
+      const mName = mesh.materialNames?.[idx] || `Material_${idx}`;
+      materials.push(this._buildDefaultMaterial(idx, mName));
+    }
+
+    // Apply Wavefront .mtl texture refs if materials don't already have textures
+    if (wavefrontMtl && wavefrontMtl.size > 0) {
+      for (const mat of materials) {
+        if (mat.textures.length > 0) continue;
+        const wf = wavefrontMtl.get(mat.name.toLowerCase()) || wavefrontMtl.get(sanitizeFilePart(mat.name).toLowerCase());
+        if (!wf) continue;
+        const pushWf = (mapLabel, fileName) => {
+          if (!fileName) return;
+          mat.textures.push({
+            map: mapLabel,
+            mapLow: mapLabel.toLowerCase(),
+            file: fileName,
+            normalizedPath: `wf/${fileName.toLowerCase()}`,
+            fileName,
+          });
+        };
+        pushWf("Diffuse", wf.diffuse);
+        pushWf("Normalmap", wf.normal);
+        pushWf("Specular", wf.specular);
+      }
     }
 
     // Deduplicate textures and fetch/decode them in parallel
@@ -429,7 +688,7 @@ class App {
           textures.set(key, asset);
           tasks.push(
             (async () => {
-              const decoded = await fetchTexture(t);
+              const decoded = fetchTexture ? await fetchTexture(t) : null;
               if (decoded) {
                 asset.rgba = decoded.rgba;
                 asset.origRgba = new Uint8ClampedArray(decoded.rgba);
@@ -451,23 +710,62 @@ class App {
     this.setStatus(`Decoding ${tasks.length} texture(s) for ${name}…`);
     await Promise.all(tasks);
 
+    // Fill any missing slots (or standalone GLB materials) from GLB embedded textures
+    this._applyEmbeddedTextures(materials, textures, embeddedTextures);
+
     this.currentModel = {
       name,
       ...mesh,
       materials,
       textures,
+      rawChrBuf: rawChrBuf ?? chrBuf ?? null,
+      rawMtlText: rawMtlText ?? validCryMtl ?? null,
+      sourceFormat,
+      meshModified: false,
+      origMeshSnapshot: {
+        numVerts: mesh.numVerts,
+        numIndices: mesh.numIndices,
+        positions: new Float32Array(mesh.positions),
+        normals: new Float32Array(mesh.normals),
+        uvs: new Float32Array(mesh.uvs),
+        tangents: new Float32Array(mesh.tangents),
+        indices: new Uint32Array(mesh.indices),
+        subsets: mesh.subsets.map((s) => ({ ...s })),
+        bboxMin: [...mesh.bboxMin],
+        bboxMax: [...mesh.bboxMax],
+        sourceFormat,
+      },
     };
 
     $("viewport-overlay").classList.add("hidden");
-    $("btn-export-all").disabled = false;
+    this._syncModelActionButtons();
     this.viewport.setModel(this.currentModel);
     this._renderInspector();
+    this._populateUvMaterialSelect();
+    this.renderUvPreview();
 
     const loadedTexCount = Array.from(textures.values()).filter((t) => t.rgba).length;
     this.setStatus(
       `Loaded ${name} • ${mesh.numVerts.toLocaleString()} verts, ${(mesh.numIndices / 3).toLocaleString()} tris, ` +
       `${materials.length} materials, ${loadedTexCount}/${textures.size} textures`
     );
+  }
+
+  _syncModelActionButtons() {
+    const m = this.currentModel;
+    const hasModel = Boolean(m);
+    $("btn-export-all").disabled = !hasModel;
+    $("btn-export-bundle").disabled = !hasModel;
+    $("btn-panel-export-bundle").disabled = !hasModel;
+    $("btn-export-obj").disabled = !hasModel;
+    $("btn-export-glb").disabled = !hasModel;
+    $("btn-export-chr").disabled = !(hasModel && m.rawChrBuf);
+    $("btn-upload-mesh").disabled = !hasModel;
+    $("btn-reset-mesh").disabled = !(hasModel && m.meshModified);
+    $("uv-mat-select").disabled = !hasModel;
+    $("uv-size-select").disabled = !hasModel;
+    $("btn-export-uv").disabled = !hasModel;
+    $("btn-export-all-uvs").disabled = !hasModel;
   }
 
   _renderInspector() {
@@ -479,8 +777,15 @@ class App {
     const m = this.currentModel;
     if (!m) return;
 
+    const tris = Math.round(m.numIndices / 3);
+    const fmt = (m.sourceFormat || "chr").toUpperCase();
+    $("mesh-stats").textContent =
+      `${m.name} (${fmt}${m.meshModified ? ", modified" : ""}) • ` +
+      `${m.numVerts.toLocaleString()} verts • ${tris.toLocaleString()} tris • ` +
+      `${m.subsets.length} subset(s)`;
+
     if (m.textures.size === 0) {
-      texList.innerHTML = `<div class="empty-msg">No textures referenced in .mtl</div>`;
+      texList.innerHTML = `<div class="empty-msg">No textures referenced</div>`;
     } else {
       for (const asset of m.textures.values()) {
         texList.appendChild(this._createTextureCard(asset));
@@ -725,6 +1030,7 @@ class App {
       asset.overrideName = file.name;
       this.viewport.updateTexture(texKey, decoded.rgba, decoded.width, decoded.height);
       this._renderInspector();
+      this.renderUvPreview();
       const ts = new Date().toLocaleTimeString();
       this.setStatus(
         `[${ts}] ${isLive ? "Live-reloaded" : "Loaded"} ${file.name} (${decoded.width}×${decoded.height})`
@@ -744,7 +1050,436 @@ class App {
       this.viewport.updateTexture(asset.key, asset.rgba, asset.width, asset.height);
     }
     this._renderInspector();
+    this.renderUvPreview();
     this.setStatus(`Reset ${asset.displayName} to original game texture`);
+  }
+
+  _populateUvMaterialSelect() {
+    const sel = $("uv-mat-select");
+    const prev = sel.value;
+    sel.innerHTML = "";
+    const allOpt = document.createElement("option");
+    allOpt.value = "all";
+    allOpt.textContent = "All Materials (excl. Cut)";
+    sel.appendChild(allOpt);
+
+    const m = this.currentModel;
+    if (!m) return;
+
+    const usedMatIds = new Set();
+    for (const s of m.subsets) {
+      if (s.numIndices > 0) usedMatIds.add(s.matId);
+    }
+    for (const mat of m.materials) {
+      if (!usedMatIds.has(mat.index)) continue;
+      const opt = document.createElement("option");
+      opt.value = String(mat.index);
+      opt.textContent = `[${mat.index}] ${mat.name}${mat.isCut ? " (Cut)" : ""}`;
+      sel.appendChild(opt);
+    }
+    if (prev && Array.from(sel.options).some((o) => o.value === prev)) {
+      sel.value = prev;
+    } else {
+      sel.value = "all";
+    }
+  }
+
+  _selectedUvMatIndex() {
+    const val = $("uv-mat-select").value;
+    if (!val || val === "all") return null;
+    const parsed = Number.parseInt(val, 10);
+    return Number.isNaN(parsed) ? null : parsed;
+  }
+
+  _selectedUvSize() {
+    const val = $("uv-size-select").value;
+    if (!val || val === "auto") return null;
+    const parsed = Number.parseInt(val, 10);
+    return Number.isNaN(parsed) ? null : parsed;
+  }
+
+  _pickUvBackdropAsset(matIndex) {
+    const m = this.currentModel;
+    if (!m) return null;
+    if (matIndex !== null) {
+      const mat = m.materials[matIndex];
+      const key = mat?.diffuseKey || mat?.normalKey || mat?.specularKey;
+      const asset = key ? m.textures.get(key) : null;
+      return asset?.rgba ? asset : null;
+    }
+    for (const mat of m.materials) {
+      if (mat.isCut || !mat.diffuseKey) continue;
+      const asset = m.textures.get(mat.diffuseKey);
+      if (asset?.rgba && !asset.displayName.toLowerCase().includes("nude")) {
+        return asset;
+      }
+    }
+    for (const asset of m.textures.values()) {
+      if (asset.rgba) return asset;
+    }
+    return null;
+  }
+
+  renderUvPreview() {
+    const canvas = $("uv-preview-canvas");
+    if (!canvas) return;
+    const m = this.currentModel;
+    const ctx = canvas.getContext("2d");
+    if (!m) {
+      ctx.clearRect(0, 0, canvas.width, canvas.height);
+      return;
+    }
+    const matIndex = this._selectedUvMatIndex();
+    const showBackdrop = $("uv-show-backdrop").checked;
+    const backdropAsset = showBackdrop ? this._pickUvBackdropAsset(matIndex) : null;
+    drawUvLayoutToCanvas(canvas, m, {
+      matIndex,
+      backdropAsset,
+      backdropOpacity: 0.45,
+      backgroundColor: null,
+      lineWidth: 1.0,
+      fillAlpha: 0.10,
+      showGrid: true,
+    });
+  }
+
+  async exportSelectedUv() {
+    const m = this.currentModel;
+    if (!m) return;
+    const matIndex = this._selectedUvMatIndex();
+    const explicitSize = this._selectedUvSize();
+    const dims = explicitSize
+      ? { width: explicitSize, height: explicitSize }
+      : getMaterialUvResolution(m, matIndex);
+
+    this.setStatus(`Rendering UV map (${dims.width}×${dims.height})…`);
+    await new Promise((r) => setTimeout(r, 15));
+
+    const blob = await renderUvMapPngBlob(m, {
+      matIndex,
+      width: dims.width,
+      height: dims.height,
+      backgroundColor: null,
+    });
+
+    const suffix =
+      matIndex === null
+        ? "uv_all"
+        : `uv_mat${matIndex}_${sanitizeFilePart(m.materials[matIndex]?.name || "mat")}`;
+    const fileName = `${m.name}_${suffix}.png`;
+    this._triggerDownload(blob, fileName);
+    this.setStatus(`Exported transparent UV PNG: ${fileName} (${dims.width}×${dims.height})`);
+  }
+
+  async exportAllUvsZip() {
+    const m = this.currentModel;
+    if (!m) return;
+    const size = this._selectedUvSize();
+    this.setStatus("Rendering all UV layout PNGs…");
+    await new Promise((r) => setTimeout(r, 15));
+
+    const maps = await renderAllUvMaps(m, { size });
+    if (maps.length === 0) {
+      this.setStatus("No UV subsets found to export.");
+      return;
+    }
+    const zipBlob = await createZip(maps.map((uv) => ({ name: uv.fileName, data: uv.blob })));
+    const fileName = `${m.name}_uvs.zip`;
+    this._triggerDownload(zipBlob, fileName);
+    this.setStatus(`Exported ${maps.length} UV map(s) to ${fileName}`);
+  }
+
+  exportObjMesh() {
+    const m = this.currentModel;
+    if (!m) return;
+    const { objText, mtlText, objFileName, mtlFileName } = exportModelToObj(m);
+    this._triggerDownload(new Blob([objText], { type: "text/plain;charset=utf-8" }), objFileName);
+    setTimeout(() => {
+      this._triggerDownload(new Blob([mtlText], { type: "text/plain;charset=utf-8" }), mtlFileName);
+    }, 150);
+    this.setStatus(`Exported ${objFileName} + ${mtlFileName}`);
+  }
+
+  async exportGlbMesh() {
+    const m = this.currentModel;
+    if (!m) return;
+    this.setStatus(`Exporting ${m.name}.glb…`);
+    await new Promise((r) => setTimeout(r, 15));
+    try {
+      const blob = await exportModelToGlb(m, { includeTextures: true });
+      const fileName = `${m.name}.glb`;
+      this._triggerDownload(blob, fileName);
+      this.setStatus(`Exported ${fileName} (${(blob.size / 1024).toFixed(0)} KB)`);
+    } catch (err) {
+      this.setStatus(`GLB export failed: ${err.message}`);
+      alert(`GLB export failed:\n${err.message}`);
+    }
+  }
+
+  exportRawChr() {
+    const m = this.currentModel;
+    if (!m || !m.rawChrBuf) return;
+    const chrName = `${m.name}.chr`;
+    this._triggerDownload(new Blob([m.rawChrBuf], { type: "application/octet-stream" }), chrName);
+    if (m.rawMtlText) {
+      setTimeout(() => {
+        this._triggerDownload(new Blob([m.rawMtlText], { type: "text/xml;charset=utf-8" }), `${m.name}.mtl`);
+      }, 150);
+    }
+    this.setStatus(`Exported raw ${chrName}${m.rawMtlText ? ` + ${m.name}.mtl` : ""}`);
+  }
+
+  async uploadMeshFile(file) {
+    if (!this.currentModel) {
+      await this.loadLocalFiles([file]);
+      return;
+    }
+
+    const m = this.currentModel;
+    this.setStatus(`Loading replacement mesh ${file.name}…`);
+    try {
+      let meshData;
+      let fmt;
+      if (/\.obj$/i.test(file.name)) {
+        meshData = parseObjToModelData(await file.text(), m);
+        fmt = "obj";
+      } else if (/\.(glb|gltf)$/i.test(file.name)) {
+        meshData = await parseGlbToModelData(await file.arrayBuffer(), m);
+        fmt = "glb";
+      } else if (/\.(chr|cgf|skin)$/i.test(file.name)) {
+        const chrBuf = await file.arrayBuffer();
+        meshData = parseChr(chrBuf);
+        m.rawChrBuf = chrBuf;
+        fmt = "chr";
+      } else {
+        throw new Error(`Unsupported mesh format: ${file.name}`);
+      }
+
+      this._applyMeshDataToCurrentModel(meshData, fmt);
+      this.setStatus(
+        `Replaced mesh with ${file.name} (${fmt.toUpperCase()}) • ` +
+        `${meshData.numVerts.toLocaleString()} verts, ${Math.round(meshData.numIndices / 3).toLocaleString()} tris`
+      );
+    } catch (err) {
+      this.setStatus(`Mesh upload failed: ${err.message}`);
+      alert(`Mesh upload failed:\n${err.message}`);
+    }
+  }
+
+  _applyMeshDataToCurrentModel(meshData, fmt) {
+    const m = this.currentModel;
+    if (!m) return;
+
+    m.numVerts = meshData.numVerts;
+    m.numIndices = meshData.numIndices;
+    m.positions = meshData.positions;
+    m.normals = meshData.normals;
+    m.uvs = meshData.uvs;
+    m.tangents = meshData.tangents;
+    m.indices = meshData.indices;
+    m.subsets = meshData.subsets;
+    m.bboxMin = meshData.bboxMin;
+    m.bboxMax = meshData.bboxMax;
+    m.sourceFormat = fmt;
+    m.meshModified = true;
+
+    let maxMatId = -1;
+    for (const s of m.subsets) {
+      if (s.matId > maxMatId) maxMatId = s.matId;
+    }
+    while (m.materials.length <= maxMatId) {
+      const idx = m.materials.length;
+      const matName = meshData.materialNames?.[idx] || `Material_${idx}`;
+      m.materials.push(this._buildDefaultMaterial(idx, matName));
+    }
+
+    this._applyEmbeddedTextures(m.materials, m.textures, meshData.embeddedTextures);
+
+    this._syncModelActionButtons();
+    this.viewport.setModel(m);
+    this._renderInspector();
+    this._populateUvMaterialSelect();
+    this.renderUvPreview();
+  }
+
+  resetMesh() {
+    const m = this.currentModel;
+    if (!m || !m.origMeshSnapshot) return;
+    const s = m.origMeshSnapshot;
+    m.numVerts = s.numVerts;
+    m.numIndices = s.numIndices;
+    m.positions = new Float32Array(s.positions);
+    m.normals = new Float32Array(s.normals);
+    m.uvs = new Float32Array(s.uvs);
+    m.tangents = new Float32Array(s.tangents);
+    m.indices = new Uint32Array(s.indices);
+    m.subsets = s.subsets.map((sub) => ({ ...sub }));
+    m.bboxMin = [...s.bboxMin];
+    m.bboxMax = [...s.bboxMax];
+    m.sourceFormat = s.sourceFormat;
+    m.meshModified = false;
+
+    this._syncModelActionButtons();
+    this.viewport.setModel(m);
+    this._renderInspector();
+    this._populateUvMaterialSelect();
+    this.renderUvPreview();
+    this.setStatus(`Reset mesh for ${m.name} back to original`);
+  }
+
+  async exportBundle() {
+    const m = this.currentModel;
+    if (!m) return;
+    const uvSize = this._selectedUvSize();
+    this.setStatus(`Bundling textures, meshes (.obj/.glb/.chr), and UV maps into ${m.name}_bundle.zip…`);
+    await new Promise((r) => setTimeout(r, 20));
+    try {
+      const { blob, fileName, counts } = await exportBundleZip(m, { uvSize });
+      this._triggerDownload(blob, fileName);
+      this.setStatus(
+        `Exported ${fileName} (${(blob.size / 1024).toFixed(0)} KB • ` +
+        `${counts.textures} textures, ${counts.meshes} mesh files, ${counts.uvs} UV maps)`
+      );
+    } catch (err) {
+      this.setStatus(`Bundle export failed: ${err.message}`);
+      alert(`Bundle export failed:\n${err.message}`);
+    }
+  }
+
+  async loadBundleZip(file) {
+    this.setStatus(`Extracting bundle ${file.name}…`);
+    try {
+      const buf = await file.arrayBuffer();
+      const info = await inspectBundleZip(buf);
+
+      const texByPath = new Map();
+      const texByName = new Map();
+      const texByStem = new Map();
+      for (const entry of info.textureFiles) {
+        texByPath.set(entry.lowerPath, entry);
+        texByName.set(entry.lowerBase, entry);
+        const stem = entry.lowerBase.replace(/\.[^.]+$/, "");
+        if (!texByStem.has(stem)) texByStem.set(stem, entry);
+      }
+
+      const manifestKeyToEntry = new Map();
+      if (Array.isArray(info.manifest?.textures)) {
+        for (const mt of info.manifest.textures) {
+          const matched =
+            (mt.path && texByPath.get(mt.path.toLowerCase())) ||
+            (mt.fileName && texByName.get(mt.fileName.toLowerCase()));
+          if (matched && mt.key) {
+            manifestKeyToEntry.set(mt.key, matched);
+          }
+        }
+      }
+
+      const decodeZipEntry = async (entry) => {
+        const blob = new Blob([sliceBuffer(entry.data)]);
+        return decodeImageBlob(blob, entry.baseName);
+      };
+
+      // Case A: textures-only ZIP uploaded onto an already loaded costume
+      if (!info.meshSource) {
+        if (!this.currentModel) {
+          throw new Error("This .zip contains no mesh (.chr/.glb/.obj). Load a costume first to apply a textures-only .zip.");
+        }
+        let applied = 0;
+        for (const asset of this.currentModel.textures.values()) {
+          const lowName = asset.displayName.toLowerCase();
+          const stem = lowName.replace(/\.[^.]+$/, "");
+          const entry = manifestKeyToEntry.get(asset.key) || texByName.get(lowName) || texByStem.get(stem);
+          if (!entry) continue;
+          const decoded = await decodeZipEntry(entry);
+          asset.rgba = decoded.rgba;
+          asset.width = decoded.width;
+          asset.height = decoded.height;
+          asset.overrideName = entry.baseName;
+          this.viewport.updateTexture(asset.key, decoded.rgba, decoded.width, decoded.height);
+          applied++;
+        }
+        this._renderInspector();
+        this.renderUvPreview();
+        this.setStatus(`Applied ${applied} texture(s) from ${file.name}`);
+        return;
+      }
+
+      // Case B: full bundle (or mesh + textures zip)
+      const modelName =
+        info.manifest?.name ||
+        (info.chrFile?.baseName || info.glbFile?.baseName || info.objFile?.baseName || file.name)
+          .replace(/\.[^.]+$/, "");
+
+      const zipTexFetcher = async (texInfo) => {
+        const lowName = texInfo.fileName.toLowerCase();
+        const stem = lowName.replace(/\.[^.]+$/, "");
+        const entry =
+          manifestKeyToEntry.get(texInfo.normalizedPath) ||
+          texByName.get(lowName) ||
+          texByStem.get(stem);
+        if (entry) {
+          return decodeZipEntry(entry);
+        }
+        if (this.assetBaseUrl && texInfo.normalizedPath) {
+          try {
+            const r = await fetch(this._assetUrl(texInfo.normalizedPath));
+            if (r.ok) return decodeDds(await r.arrayBuffer());
+          } catch {
+            // ignore
+          }
+        }
+        return null;
+      };
+
+      const rawChrBuf = info.chrFile ? sliceBuffer(info.chrFile.data) : null;
+      const cryMtlText = info.cryMtlFile ? utf8Decoder.decode(info.cryMtlFile.data) : null;
+      const wfMtlEntry = info.entries.find(
+        (e) => /\.mtl$/i.test(e.lowerBase) && !CRY_MTL_RE.test(utf8Decoder.decode(e.data))
+      );
+      const wavefrontMtl = wfMtlEntry ? parseWavefrontMtlText(utf8Decoder.decode(wfMtlEntry.data)) : null;
+
+      let mesh = null;
+      if (info.meshSource === "chr") {
+        mesh = parseChr(rawChrBuf);
+      } else if (info.meshSource === "glb") {
+        const fakeModel = cryMtlText
+          ? { materials: parseMtl(cryMtlText) }
+          : info.manifest?.materials
+            ? { materials: info.manifest.materials }
+            : null;
+        mesh = await parseGlbToModelData(sliceBuffer(info.glbFile.data), fakeModel);
+      } else if (info.meshSource === "obj") {
+        const fakeModel = cryMtlText
+          ? { materials: parseMtl(cryMtlText) }
+          : info.manifest?.materials
+            ? { materials: info.manifest.materials }
+            : null;
+        mesh = parseObjToModelData(utf8Decoder.decode(info.objFile.data), fakeModel);
+      }
+
+      $("local-file-summary").textContent = `Loaded bundle ${file.name} (mesh: ${info.meshSource.toUpperCase()})`;
+
+      await this._assembleAndShowModel({
+        name: modelName,
+        mesh,
+        rawChrBuf,
+        mtlText: cryMtlText,
+        rawMtlText: cryMtlText,
+        sourceFormat: info.meshSource,
+        manifestMaterials: info.manifest?.materials || null,
+        manifestTextures: info.manifest?.textures || null,
+        wavefrontMtl,
+        embeddedTextures: mesh.embeddedTextures || null,
+        fetchTexture: zipTexFetcher,
+      });
+
+      this.setStatus(
+        `Loaded bundle ${file.name} (${info.meshSource.toUpperCase()} mesh, ${info.textureFiles.length} texture file(s))`
+      );
+    } catch (err) {
+      this.setStatus(`Bundle load failed: ${err.message}`);
+      alert(`Bundle load failed:\n${err.message}`);
+    }
   }
 
   _triggerDownload(blob, fileName) {
