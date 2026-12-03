@@ -232,12 +232,18 @@ class App {
     itemEl.classList.add("selected");
     const sel = $("variant-select");
     sel.innerHTML = "";
-    (rec.variants || ["nu_f", "nu_m"]).forEach((v) => {
+    const variants = rec.variants || ["nu_f", "nu_m"];
+    variants.forEach((v) => {
       const opt = document.createElement("option");
       opt.value = v;
       opt.textContent = v;
       sel.appendChild(opt);
     });
+    if (variants.includes("nu_f")) {
+      sel.value = "nu_f";
+    } else if (variants.includes("nu_m")) {
+      sel.value = "nu_m";
+    }
   }
 
   async loadSelectedDonor() {
